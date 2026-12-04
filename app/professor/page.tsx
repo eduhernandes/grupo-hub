@@ -21,11 +21,13 @@ import {
 import { createBrowserClient } from '@supabase/ssr'
 import { useRouter } from 'next/navigation'
 import ModalAdicionarAluno from './components/ModalAdicionarAluno'
+import ModalAdicionarGrupo from './components/ModalAdicionarGrupo'
 import ModalCadastrarHorario from './components/ModalCadastrarHorario'
 import ModalEditarGrupo from './components/ModalEditarGrupo'
 import ModalImportarCSV from './components/ModalImportarCSV'
 import PainelAvaliacoes from './components/PainelAvaliacoes'
 import { isLocalSupabaseDevelopment } from '@/lib/isLocalSupabaseDevelopment'
+import { normalizarMatricula } from '@/lib/matricula'
 import type {
   Aluno,
   AlunoPermitido,
@@ -116,13 +118,6 @@ function horarioDoSlot(value: string): string {
   }).format(new Date(value))
 }
 
-function normalizarMatricula(value: string): string {
-  const matricula = value.trim()
-  return /^\d+$/.test(matricula)
-    ? matricula.replace(/^0+(?=\d)/, '')
-    : matricula.toLocaleLowerCase()
-}
-
 function mapearConfiguracao(data: Configuracao | null): ConfiguracaoForm {
   if (!data) return configuracaoPadrao
 
@@ -202,6 +197,7 @@ export default function PainelProfessor() {
   const [mensagemConfig, setMensagemConfig] = useState<string | null>(null)
 
   const [modalAlunoAberto, setModalAlunoAberto] = useState(false)
+  const [modalGrupoAdicionarAberto, setModalGrupoAdicionarAberto] = useState(false)
   const [modalCsvAberto, setModalCsvAberto] = useState(false)
   const [modalHorarioAberto, setModalHorarioAberto] = useState(false)
   const [grupoEditando, setGrupoEditando] = useState<GrupoComAlunos | null>(null)
@@ -413,6 +409,7 @@ export default function PainelProfessor() {
   }
 
   const handleSelectDisciplina = (value: string) => {
+    setModalGrupoAdicionarAberto(false)
     setDisciplinaId(value)
     const classForDiscipline = turmas.find((turma) => turma.disciplina_id === value)
     setTurmaId(classForDiscipline?.id ?? '')
@@ -429,6 +426,7 @@ export default function PainelProfessor() {
   }
 
   const handleSelectTurma = (value: string) => {
+    setModalGrupoAdicionarAberto(false)
     setTurmaId(value)
     setLoadingTurma(Boolean(value))
     setLoadingConfig(Boolean(value))
@@ -901,15 +899,24 @@ export default function PainelProfessor() {
           <>
             {abaAtiva === 'grupos' && (
               <section className="space-y-4">
-                <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
+                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
                   <div>
                     <h2 className="text-lg font-bold text-slate-900">Agendamentos e grupos</h2>
                     <p className="text-sm text-slate-500">Reservas e grupos inscritos nesta turma.</p>
                   </div>
-                  <span className={`inline-flex items-center gap-2 text-xs ${realtimeStatus === 'connected' ? 'text-emerald-700' : 'text-amber-700'}`}>
-                    <span className={`h-2 w-2 rounded-full ${realtimeStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                    {realtimeStatus === 'connected' ? 'Atualização em tempo real ativa' : 'Tempo real indisponível'}
-                  </span>
+                  <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end">
+                    <span className={`inline-flex items-center gap-2 text-xs ${realtimeStatus === 'connected' ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      <span className={`h-2 w-2 rounded-full ${realtimeStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                      {realtimeStatus === 'connected' ? 'Atualização em tempo real ativa' : 'Tempo real indisponível'}
+                    </span>
+                    <button
+                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
+                      onClick={() => setModalGrupoAdicionarAberto(true)}
+                      type="button"
+                    >
+                      <Plus size={16} /> Adicionar grupo
+                    </button>
+                  </div>
                 </div>
 
                 {grupos.length === 0 ? (
@@ -1440,6 +1447,21 @@ export default function PainelProfessor() {
         onSuccess={atualizarDadosTurma}
         turmaId={turmaId}
       />
+      {modalGrupoAdicionarAberto && turmaId && (
+        <ModalAdicionarGrupo
+          alunosPermitidos={alunos}
+          datas={datas}
+          grupos={grupos}
+          key={turmaId}
+          maximoAlunos={config.limite_alunos_grupo}
+          minimoAlunos={config.limite_alunos_min}
+          onClose={() => setModalGrupoAdicionarAberto(false)}
+          onSuccess={atualizarDadosTurma}
+          temas={temas}
+          tipoTema={config.tipo_tema}
+          turmaId={turmaId}
+        />
+      )}
       {grupoEditando && (
         <ModalEditarGrupo
           datas={datas}

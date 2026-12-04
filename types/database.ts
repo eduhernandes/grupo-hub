@@ -171,6 +171,22 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
+      criar_grupo_professor: {
+        Args: {
+          p_turma_id: string;
+          p_nome_grupo: string;
+          p_tema_projeto: string;
+          p_tema_turma_id: string | null;
+          p_data_apresentacao_id: string | null;
+          p_alunos: Array<{
+            nome: string;
+            matricula: string;
+            email: string | null;
+            eh_lider: boolean;
+          }>;
+        };
+        Returns: string;
+      };
       listar_temas_turma: {
         Args: { p_turma_id: string };
         Returns: Array<TemaTurma & { grupos_ocupados: number }>;
