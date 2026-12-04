@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { createBrowserClient } from '@supabase/ssr'
-import { Award, FileUp, Plus, Save, Trash2 } from 'lucide-react'
+import { Award, Download, FileText, FileUp, Plus, Save, Trash2 } from 'lucide-react'
 import type { Aluno, Database, Grupo, Rubrica } from '@/types/database'
 import ModalAdicionarRubrica from './ModalAdicionarRubrica'
 import ModalImportarRubricasCSV from './ModalImportarRubricasCSV'
@@ -16,9 +16,37 @@ interface AjusteForm {
   motivo: string
 }
 
+interface NotaExportacao {
+  nome: string
+  matricula: string
+  nota: number | null
+}
+
 interface PainelAvaliacoesProps {
   grupos: GrupoComAlunos[]
   turmaId: string
+}
+
+function escaparCsv(valor: string): string {
+  const protegido = /^[=+\-@\t\r]/.test(valor) ? `'${valor}` : valor
+  return `"${protegido.replaceAll('"', '""')}"`
+}
+
+function escaparHtml(valor: string): string {
+  return valor.replace(/[&<>"']/g, (caractere) => {
+    const entidades: Record<string, string> = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }
+    return entidades[caractere]
+  })
+}
+
+function formatarNota(nota: number | null): string {
+  return nota === null ? 'Não avaliado' : nota.toFixed(2).replace('.', ',')
 }
 
 function getErrorMessage(error: unknown): string {
@@ -49,6 +77,7 @@ export default function PainelAvaliacoes({
   const [rubricaRemovendoId, setRubricaRemovendoId] = useState<string | null>(null)
   const [modalAdicionarAberto, setModalAdicionarAberto] = useState(false)
   const [modalImportarAberto, setModalImportarAberto] = useState(false)
+  const [exportando, setExportando] = useState(false)
   const [erro, setErro] = useState<string | null>(null)
   const [sucesso, setSucesso] = useState<string | null>(null)
 
@@ -60,6 +89,164 @@ export default function PainelAvaliacoes({
     (total, rubrica) => total + Number(notas[rubrica.id] ?? 0),
     0
   )
+
+  const carregarNotasDaTurma = async (): Promise<NotaExportacao[]> => {
+    const grupoIds = grupos.map((grupo) => grupo.id)
+    const { data: avaliacoes, error: avaliacaoError } = grupoIds.length
+      ? await supabase
+          .from('avaliacoes_grupos')
+          .select('id, grupo_id')
+          .in('grupo_id', grupoIds)
+      : { data: [], error: null }
+
+    if (avaliacaoError) throw avaliacaoError
+
+    const avaliacaoIds = (avaliacoes ?? []).map((avaliacao) => avaliacao.id)
+    const [notasResult, ajustesResult] = await Promise.all([
+      avaliacaoIds.length
+        ? supabase
+            .from('notas_rubricas')
+            .select('avaliacao_grupo_id, nota_atribuida')
+            .in('avaliacao_grupo_id', avaliacaoIds)
+        : Promise.resolve(null),
+      grupoIds.length
+        ? supabase
+            .from('ajustes_individuais')
+            .select('grupo_id, matricula_aluno, pontos')
+            .in('grupo_id', grupoIds)
+        : Promise.resolve(null),
+    ])
+
+    if (notasResult?.error) throw notasResult.error
+    if (ajustesResult?.error) throw ajustesResult.error
+
+    const notasPorAvaliacao = new Map<string, number>()
+    for (const nota of notasResult?.data ?? []) {
+      notasPorAvaliacao.set(
+        nota.avaliacao_grupo_id,
+        (notasPorAvaliacao.get(nota.avaliacao_grupo_id) ?? 0) +
+          Number(nota.nota_atribuida)
+      )
+    }
+
+    const avaliacaoPorGrupo = new Map(
+      (avaliacoes ?? []).map((avaliacao) => [avaliacao.grupo_id, avaliacao.id])
+    )
+    const ajustesPorAluno = new Map(
+      (ajustesResult?.data ?? []).map((ajuste) => [
+        `${ajuste.grupo_id}:${ajuste.matricula_aluno}`,
+        Number(ajuste.pontos),
+      ])
+    )
+
+    return grupos
+      .flatMap((grupo) =>
+        grupo.alunos.map((aluno) => {
+          const avaliacaoId = avaliacaoPorGrupo.get(grupo.id)
+          const nota = avaliacaoId
+            ? (notasPorAvaliacao.get(avaliacaoId) ?? 0) +
+              (ajustesPorAluno.get(`${grupo.id}:${aluno.matricula}`) ?? 0)
+            : null
+
+          return { nome: aluno.nome, matricula: aluno.matricula, nota }
+        })
+      )
+      .sort(
+        (alunoA, alunoB) =>
+          alunoA.nome.localeCompare(alunoB.nome, 'pt-BR', {
+            sensitivity: 'base',
+          }) || alunoA.matricula.localeCompare(alunoB.matricula, 'pt-BR')
+      )
+  }
+
+  const handleExportarNotas = async (formato: 'csv' | 'pdf') => {
+    let janelaRelatorio: Window | null = null
+
+    try {
+      setExportando(true)
+      setErro(null)
+      setSucesso(null)
+
+      if (formato === 'pdf') {
+        janelaRelatorio = window.open('', '_blank')
+        if (!janelaRelatorio) {
+          throw new Error('Permita a abertura de janelas pop-up para gerar o PDF.')
+        }
+      }
+
+      const alunos = await carregarNotasDaTurma()
+
+      if (formato === 'csv') {
+        const linhas = [
+          'sep=;',
+          ['Nome', 'Matrícula', 'Nota'].map(escaparCsv).join(';'),
+          ...alunos.map((aluno) =>
+            [
+              escaparCsv(aluno.nome),
+              escaparCsv(aluno.matricula),
+              escaparCsv(formatarNota(aluno.nota)),
+            ].join(';')
+          ),
+        ]
+        const arquivo = new Blob(['\uFEFF', linhas.join('\r\n')], {
+          type: 'text/csv;charset=utf-8',
+        })
+        const url = URL.createObjectURL(arquivo)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = 'notas-avaliacoes.csv'
+        document.body.append(link)
+        link.click()
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        setSucesso('Planilha exportada com sucesso.')
+        return
+      }
+
+      const janela = janelaRelatorio
+      if (!janela) throw new Error('Não foi possível abrir o relatório para impressão.')
+
+      const linhas = alunos
+        .map(
+          (aluno) => `<tr>
+            <td>${escaparHtml(aluno.nome)}</td>
+            <td>${escaparHtml(aluno.matricula)}</td>
+            <td>${escaparHtml(formatarNota(aluno.nota))}</td>
+          </tr>`
+        )
+        .join('')
+      janela.document.write(`<!doctype html>
+        <html lang="pt-BR">
+          <head>
+            <meta charset="utf-8">
+            <title>Notas das avaliações</title>
+            <style>
+              body { font-family: Arial, sans-serif; color: #0f172a; margin: 32px; }
+              h1 { font-size: 20px; margin-bottom: 20px; }
+              table { border-collapse: collapse; width: 100%; }
+              th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+              th { background: #f1f5f9; }
+              @media print { body { margin: 16mm; } }
+            </style>
+          </head>
+          <body>
+            <h1>Notas das avaliações</h1>
+            <table>
+              <thead><tr><th>Nome</th><th>Matrícula</th><th>Nota</th></tr></thead>
+              <tbody>${linhas}</tbody>
+            </table>
+          </body>
+        </html>`)
+      janela.document.close()
+      janela.setTimeout(() => janela.print(), 250)
+    } catch (error) {
+      janelaRelatorio?.close()
+      console.error('Erro ao exportar notas das avaliações:', error)
+      setErro(`Não foi possível exportar as notas: ${getErrorMessage(error)}`)
+    } finally {
+      setExportando(false)
+    }
+  }
 
   const atualizarRubricas = async (): Promise<void> => {
     const { data, error: queryError } = await supabase
@@ -267,11 +454,32 @@ export default function PainelAvaliacoes({
 
   return (
     <section className="space-y-5">
-      <header>
-        <h2 className="text-lg font-bold text-slate-900">Avaliações de projetos</h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Registre o feedback, as notas por critério e os ajustes individuais do grupo.
-        </p>
+      <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Avaliações de projetos</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Registre o feedback, as notas por critério e os ajustes individuais do grupo.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={exportando || grupos.length === 0}
+            onClick={() => void handleExportarNotas('csv')}
+            type="button"
+          >
+            <Download size={16} />
+            {exportando ? 'Exportando...' : 'Exportar planilha'}
+          </button>
+          <button
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={exportando || grupos.length === 0}
+            onClick={() => void handleExportarNotas('pdf')}
+            type="button"
+          >
+            <FileText size={16} /> Exportar PDF
+          </button>
+        </div>
       </header>
 
       {erro && (
